@@ -28,21 +28,17 @@ import java.net.URI;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.locks.Condition;
-import java.util.concurrent.locks.Lock;
-import java.util.concurrent.locks.ReentrantLock;
 
-import javax.websocket.ClientEndpointConfig;
-import javax.websocket.ClientEndpointConfig.Configurator;
-import javax.websocket.CloseReason;
-import javax.websocket.Endpoint;
-import javax.websocket.EndpointConfig;
-import javax.websocket.Extension;
-import javax.websocket.HandshakeResponse;
-import javax.websocket.MessageHandler;
-import javax.websocket.MessageHandler.Whole;
-import javax.websocket.Session;
+import jakarta.websocket.ClientEndpointConfig;
+import jakarta.websocket.ClientEndpointConfig.Configurator;
+import jakarta.websocket.CloseReason;
+import jakarta.websocket.Endpoint;
+import jakarta.websocket.EndpointConfig;
+import jakarta.websocket.Extension;
+import jakarta.websocket.HandshakeResponse;
+import jakarta.websocket.MessageHandler;
+import jakarta.websocket.MessageHandler.Whole;
+import jakarta.websocket.Session;
 
 import com.ponysdk.core.useragent.Browser;
 import org.glassfish.tyrus.client.ClientManager;
@@ -91,20 +87,13 @@ class WebsocketClient implements AutoCloseable {
             .build();
         final ClientManager client = ClientManager.createClient();
         client.getProperties().put(ClientProperties.REDIRECT_ENABLED, true);
-        final Lock lock = new ReentrantLock();
-        final Condition condition = lock.newCondition();
+        // Synchronous: Tyrus calls onOpen before connectToServer returns, and throws if the handshake fails
         client.connectToServer(new Endpoint() {
 
             @Override
             public void onOpen(final Session session, final EndpointConfig config) {
-                lock.lock();
-                try {
-                    WebsocketClient.this.session = session;
-                    condition.signal();
-                    session.addMessageHandler(handler);
-                } finally {
-                    lock.unlock();
-                }
+                WebsocketClient.this.session = session;
+                session.addMessageHandler(handler);
                 sessionListener.onOpen(session);
             }
 
@@ -123,15 +112,6 @@ class WebsocketClient implements AutoCloseable {
             }
 
         }, cec, uri);
-        lock.lock();
-        try {
-            if (session == null && !condition.await(5, TimeUnit.MINUTES)) {
-                log.error("Connection to {} failed after 5 minutes timeout", uri);
-                return;
-            }
-        } finally {
-            lock.unlock();
-        }
         log.debug("Connected to {} with session ID {}", uri, session.getId());
     }
 

@@ -55,16 +55,17 @@ import com.ponysdk.core.writer.ModelWriter;
  */
 public class PHistory {
 
-    private final List<PValueChangeHandler<String>> handlers = new CopyOnWriteArrayList<>();
+    private List<PValueChangeHandler<String>> handlers;
 
     private String token;
 
     public void addValueChangeHandler(final PValueChangeHandler<String> handler) {
+        if (handlers == null) handlers = new CopyOnWriteArrayList<>();
         handlers.add(handler);
     }
 
     public void removeValueChangeHandler(final PValueChangeHandler<String> handler) {
-        handlers.remove(handler);
+        if (handlers != null) handlers.remove(handler);
     }
 
     public void newItem(final String token) {
@@ -78,16 +79,17 @@ public class PHistory {
         final ModelWriter writer = UIContext.get().getWriter();
         writer.beginObject(PWindow.getMain());
         writer.write(ServerToClientModel.TYPE_HISTORY, token);
-        //TODO nciaravola pas besoin de boolean if false
         writer.write(ServerToClientModel.HISTORY_FIRE_EVENTS, fireEvents);
         writer.endObject();
     }
 
     public void fireHistoryChanged(final String token) {
         this.token = token;
-        final PValueChangeEvent<String> event = new PValueChangeEvent<>(this, token);
-        for (final PValueChangeHandler<String> handler : handlers) {
-            handler.onValueChange(event);
+        if (handlers != null) {
+            final PValueChangeEvent<String> event = new PValueChangeEvent<>(this, token);
+            for (final PValueChangeHandler<String> handler : handlers) {
+                handler.onValueChange(event);
+            }
         }
     }
 

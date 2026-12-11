@@ -28,7 +28,8 @@ import com.ponysdk.core.ui.dropdown.DefaultDropDownContainerConfiguration;
 public final class ListBoxConfiguration extends DefaultDropDownContainerConfiguration {
 
     private boolean searchEnabled = true;
-    private String noMatchesLabel; // TODO missing
+    private boolean autoFocusSearchEnabled = true;
+    private String noMatchesLabel;
     private boolean multiSelectionEnabled;
     private boolean sortingEnabled = true;
     private boolean selectionSortingEnabled = true;
@@ -36,6 +37,9 @@ public final class ListBoxConfiguration extends DefaultDropDownContainerConfigur
     private Integer displaySelectionLimit;
     private String displaySelectionLabel;
     private boolean groupEnabled;
+    private boolean bulkSelectionEnabled;
+    private String selectAllLabel;
+    private String unselectAllLabel;
 
     public String getNoMatchesLabel() {
         return noMatchesLabel;
@@ -109,6 +113,25 @@ public final class ListBoxConfiguration extends DefaultDropDownContainerConfigur
         return this;
     }
 
+    public boolean isBulkSelectionEnabled() {
+        return bulkSelectionEnabled;
+    }
+
+    public String getSelectAllLabel() {
+        return selectAllLabel;
+    }
+
+    public String getUnselectAllLabel() {
+        return unselectAllLabel;
+    }
+
+    public ListBoxConfiguration enableMultiSelectionBulk(final String selectAllLabel, final String unselectAllLabel) {
+        this.bulkSelectionEnabled = true;
+        this.selectAllLabel = selectAllLabel;
+        this.unselectAllLabel = unselectAllLabel;
+        return this;
+    }
+
     public boolean isGroupEnabled() {
         return groupEnabled;
     }
@@ -170,5 +193,13 @@ public final class ListBoxConfiguration extends DefaultDropDownContainerConfigur
     public ListBoxConfiguration disableClearTitleButton() {
         super.disableClearTitleButton();
         return this;
+    }
+
+    public boolean isAutoFocusSearchEnabled() {
+        return autoFocusSearchEnabled;
+    }
+
+    public void setAutoFocusSearchEnabled(boolean autoFocusSearchEnabled) {
+        this.autoFocusSearchEnabled = autoFocusSearchEnabled;
     }
 }

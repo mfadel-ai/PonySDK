@@ -108,6 +108,8 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
     public abstract void setValue(V value);
 
     private boolean focused;
+    // True when another multilevel dropdown declared this one as its sub-level (see defineAsMultiLevelParent)
+    private boolean subLevel;
 
     @Override
     public PFlowPanel asWidget() {
@@ -137,9 +139,7 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
                     }
                 } else if (e.getKeyCode() == PKeyCodes.ESCAPE.getCode()) {
                     close();
-                    if (!isOpen()) {
-                        focus();
-                    }
+                    focus();
                 } else {
                     onContainerKeyDown(e.getKeyCode());
                 }
@@ -147,6 +147,9 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
             mainButton = Element.newPButton(configuration.getTitle());
             mainButton.addStyleName(STYLE_CONTAINER_BUTTON);
             mainButton.setTabindex(TabindexMode.FOCUSABLE);
+            // a screen reader says it opens something, and whether it is open
+            mainButton.setAttribute("aria-haspopup", "true");
+            mainButton.setAttribute("aria-expanded", "false");
             if (configuration.isTitleDisplayed() && configuration.isTitlePlaceHolder()) {
                 mainButton.addStyleName(STYLE_CONTAINER_BUTTON_PLACEHOLDER);
             }
@@ -155,6 +158,9 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
             stateButton = Element.newPButton();
             stateButton.addStyleName(STYLE_CONTAINER_STATE);
             stateButton.setTabindex(TabindexMode.FOCUSABLE);
+            // the chevron of the main button, which already opens the list: a second button with no text would be one
+            // to a screen reader, with no name
+            stateButton.setAttribute("aria-hidden", "true");
             widget.add(stateButton);
 
             if (configuration.isClearTitleButtonEnabled()) {
@@ -197,9 +203,10 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
 
             final PClickHandler clickHandler = e -> {
                 final boolean visible = !container.isVisible();
-                if (configuration.isMultilevelEnabled() && !visible && isOpen()) {
+                if (subLevel && configuration.isMultilevelEnabled() && !visible && isOpen()) {
                     // To enhance the user experience of the multilevel dropdown, we prevent hiding the sublevel on click.
                     // Instead, the task of hiding the sublevel will be performed when the user hovers the mouse over it.
+                    // The first level is opened by a click, so a second click closes it.
                     return;
                 }
                 setContainerVisible(visible);
@@ -363,6 +370,7 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
     }
 
     public void defineAsMultiLevelParent(final DropDownContainer<?, ?> dropdown) {
+        dropdown.subLevel = true;
         container.defineAsMultiLevelParent(dropdown.container);
     }
 
@@ -460,7 +468,7 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
         if (!isOpen()) {
             return;
         }
-        if (isOpen() && isContainerFocusable()) {
+        if (isContainerFocusable()) {
             focusContainer();
         } else if (!configuration.isMultilevelEnabled()) {
             close();
@@ -472,12 +480,13 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
     }
 
     protected void setContainerVisible(final boolean visible) {
-        if (!isEnabled()) return;
+        if (visible && !isEnabled()) return;
         if (visible && !isOpen()) {
             widget.addStyleName(STYLE_CONTAINER_OPENED);
             container.addStyleName(STYLE_CONTAINER_WIDGET_OPENED);
             beforeContainerVisible();
             container.show();
+            mainButton.setAttribute("aria-expanded", "true"); // shown in a window: its widget, its button are built
             afterContainerVisible();
             final POpenEvent event = new POpenEvent(this);
             openHandlers.forEach(l -> l.onOpen(event));
@@ -485,6 +494,7 @@ public abstract class DropDownContainer<V, C extends DropDownContainerConfigurat
             widget.removeStyleName(STYLE_CONTAINER_OPENED);
             container.removeStyleName(STYLE_CONTAINER_WIDGET_OPENED);
             container.hide();
+            mainButton.setAttribute("aria-expanded", "false");
             if (!configuration.isEventOnlyEnabled()) updateTitle(getValue());
             afterContainerClose();
             final PCloseEvent event = new PCloseEvent(this);

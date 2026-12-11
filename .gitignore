@@ -1,5 +1,35 @@
+# Gradle
 .gradle/
-/.idea/
-/.project
-/.settings/
-/ponysdk/out/
+build/
+**/build/
+
+# IDE - Eclipse
+.project
+.classpath
+.settings/
+*.launch
+
+# IDE - IntelliJ
+.idea/
+*.iml
+*.iws
+*.ipr
+out/
+
+# IDE - VS Code
+.vscode/
+
+# Node (sample Playwright suite)
+node_modules/
+
+# OS
+.DS_Store
+
+# PonySDK
+ponysdk/out/
+
+# Compiled class files outside build dirs
+*.class
+
+# IDE workspace files
+*.code-workspace

@@ -1,0 +1,24 @@
+{
+  "name": "sample",
+  "version": "1.0.0",
+  "description": "",
+  "main": "debug-page.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "@awesome.me/webawesome": "3.14.0",
+    "@playwright/test": "^1.65.0",
+    "playwright": "^1.65.0"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.0"
+  }
+}

@@ -23,9 +23,10 @@
 
 package com.ponysdk.test;
 
-import org.eclipse.jetty.websocket.servlet.ServletUpgradeRequest;
-import org.junit.AfterClass;
-import org.junit.BeforeClass;
+import java.util.Locale;
+
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
 import org.mockito.Mockito;
 
 import com.ponysdk.core.server.application.Application;
@@ -39,10 +40,9 @@ import com.ponysdk.core.writer.ModelWriter;
 public class PSuite {
 
 
-    @BeforeClass
+    @BeforeAll
     public static void beforeClass() {
         final WebSocket socket = Mockito.mock(WebSocket.class);
-        final ServletUpgradeRequest request = Mockito.mock(ServletUpgradeRequest.class);
 
         final TxnContext context = Mockito.spy(new TxnContext(socket));
         ModelWriter modelWriter = new ModelWriterForTest();
@@ -53,12 +53,15 @@ public class PSuite {
         final ApplicationConfiguration configuration = Mockito.mock(ApplicationConfiguration.class);
 
         Txn.get().begin(context);
-        final UIContext uiContext = Mockito.spy(new UIContext(socket, context, configuration, request));
+        final UIContext uiContext = Mockito.spy(new UIContext(socket, context, configuration,
+                new com.ponysdk.core.server.websocket.UpgradeRequestData(null, null, null)));
         Mockito.when(uiContext.getWriter()).thenReturn(modelWriter);
+        // The texts a test reads do not depend on the machine's language (docs/decisions/0022-locale.md)
+        Mockito.when(uiContext.getLocale()).thenReturn(Locale.ENGLISH);
         UIContext.setCurrent(uiContext);
     }
 
-    @AfterClass
+    @AfterAll
     public static void afterClass() {
         Txn.get().commit();
     }

@@ -48,6 +48,7 @@ import com.ponysdk.core.ui.basic.Element;
 import com.ponysdk.core.ui.basic.IsPWidget;
 import com.ponysdk.core.ui.basic.PButton;
 import com.ponysdk.core.ui.basic.PCheckBox;
+import com.ponysdk.core.ui.basic.PLabel;
 import com.ponysdk.core.ui.basic.PPanel;
 import com.ponysdk.core.ui.basic.PWidget;
 import com.ponysdk.core.ui.basic.PWidget.TabindexMode;
@@ -69,13 +70,17 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
     private static final String STYLE_LISTBOX_GROUP = "dd-listbox-group";
     private static final String STYLE_LISTBOX_CONTAINER = "dd-listbox-container";
     private static final String STYLE_LISTBOX_FILTER = "dd-listbox-filter";
+    private static final String STYLE_LISTBOX_NO_MATCHES = "dd-listbox-no-matches";
     private static final String STYLE_LISTBOX_CLEAR_MULTI = "dd-listbox-clear-multi";
+    private static final String STYLE_LISTBOX_BULK = "dd-listbox-bulk";
+    private static final String STYLE_LISTBOX_SELECT_ALL = "dd-listbox-select-all";
     private static final String STYLE_LISTBOX_ITEM_SELECTED = "dd-listbox-item-selected";
     private static final String STYLE_LISTBOX_ITEM_LAST_SELECTED = "dd-listbox-item-last-selected";
     private static final String STYLE_LISTBOX_ITEM_GROUP = "dd-listbox-item-group";
 
     private ListBoxFilterWidget filterWidget;
     private PButton clearMultiButton;
+    private PLabel noMatches;
     private InfiniteScrollAddon<ListBoxItem<D>, ListBoxItemWidget> itemContainer;
 
     private Comparator<ListBoxItem<D>> groupComparator;
@@ -136,6 +141,7 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         if (configuration.isMultiSelectionEnabled() && configuration.isEventOnlyEnabled()) {
             throw new IllegalStateException("Multi selection cannot be activated in event only mode");
         }
+        checkBulkSelection(configuration);
 
         this.groupItems = new HashMap<>();
         if (configuration.isGroupEnabled()) this.items = new ArrayList<>(initializeGroupItems(items));
@@ -147,11 +153,22 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
 
     public ListBox(final ListBoxConfiguration configuration, final ListBoxDataProvider<D> dataProvider) {
         super(configuration);
+        checkBulkSelection(configuration);
         this.groupItems = new HashMap<>();
         this.items = new ArrayList<>();
         this.visibleItems = new ArrayList<>();
         this.dataProvider = dataProvider;
         this.selectedDataItems = new ArrayList<>();
+    }
+
+    private static void checkBulkSelection(final ListBoxConfiguration configuration) {
+        if (!configuration.isBulkSelectionEnabled()) return;
+        if (!configuration.isMultiSelectionEnabled()) {
+            throw new IllegalStateException("Bulk selection requires the multi selection mode.");
+        }
+        if (configuration.getSelectionLimit() != null) {
+            throw new IllegalStateException("Bulk selection cannot be combined with a selection limit.");
+        }
     }
 
     @Override
@@ -403,11 +420,14 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         if (dataProvider != null) throw new IllegalArgumentException("Only available without a ListBoxDataProvider");
         if (configuration.isEventOnlyEnabled()) throw new UnsupportedOperationException("Not available in event only mode");
 
-        if (!configuration.isMultiSelectionEnabled()) setSelected(selectedData);
+        if (!configuration.isMultiSelectionEnabled()) {
+            setSelected(selectedData);
+            return;
+        }
         final Collection<ListBoxItem<D>> selectedItems = getSelectedItems();
         for (final ListBoxItem<D> item : this.items) {
             if (item.getData() != null && item.getData().equals(selectedData)) {
-                selectedItems.add(item);
+                if (!selectedItems.contains(item)) selectedItems.add(item);
                 break;
             }
         }
@@ -487,7 +507,7 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
                 log.debug("Cannot select index {} ", index, e);
             }
         } else {
-            final List<ListBoxItem<D>> data = dataProvider.getData(index, 0, null);
+            final List<ListBoxItem<D>> data = dataProvider.getData(index, 1, null);
             if (data != null && !data.isEmpty()) {
                 if (configuration.isMultiSelectionEnabled()) {
                     setMultiSelected(List.of(data.get(0).data));
@@ -527,6 +547,10 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
     public void refresh() {
         if (itemContainer != null && isOpen()) {
             itemContainer.refresh();
+            if (noMatches != null) {
+                final String filter = getFilter();
+                noMatches.setVisible(filter != null && !filter.isEmpty() && itemContainer.getFullSize() == 0);
+            }
             initIndex();
             if (index < visibleItems.size()) itemContainer.showIndex(index);
         }
@@ -595,7 +619,19 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         } else {
             disableSpaceWhenOpened();
         }
-        if (configuration.isMultiSelectionEnabled() && configuration.getClearLabel() != null) {
+        if (configuration.isMultiSelectionEnabled() && configuration.isBulkSelectionEnabled()) {
+            final PPanel bulkPanel = Element.newPFlowPanel();
+            bulkPanel.addStyleName(STYLE_LISTBOX_BULK);
+            final PButton selectAllButton = Element.newPButton(configuration.getSelectAllLabel());
+            selectAllButton.addStyleName(STYLE_LISTBOX_SELECT_ALL);
+            selectAllButton.addClickHandler(e -> selectAllFiltered());
+            clearMultiButton = Element.newPButton(configuration.getUnselectAllLabel());
+            clearMultiButton.addStyleName(STYLE_LISTBOX_CLEAR_MULTI);
+            clearMultiButton.addClickHandler(e -> unselectAllFiltered());
+            bulkPanel.add(selectAllButton);
+            bulkPanel.add(clearMultiButton);
+            defaultContainer.add(bulkPanel);
+        } else if (configuration.isMultiSelectionEnabled() && configuration.getClearLabel() != null) {
             clearMultiButton = Element.newPButton(configuration.getClearLabel());
             clearMultiButton.addStyleName(STYLE_LISTBOX_CLEAR_MULTI);
             clearMultiButton.addClickHandler(e -> {
@@ -606,11 +642,20 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
             defaultContainer.add(clearMultiButton);
         }
         itemContainer = buildInfiniteScrollAddon();
+        itemContainer.asWidget().setAttribute("role", "listbox");
+        if (configuration.isMultiSelectionEnabled()) itemContainer.asWidget().setAttribute("aria-multiselectable", "true");
         defaultContainer.add(itemContainer);
+        if (filterWidget != null && configuration.getNoMatchesLabel() != null) {
+            noMatches = Element.newPLabel(configuration.getNoMatchesLabel());
+            noMatches.addStyleName(STYLE_LISTBOX_NO_MATCHES);
+            noMatches.setAttribute("role", "status");
+            noMatches.setVisible(false);
+            defaultContainer.add(noMatches);
+        }
         itemContainer.addListener(beginIndex -> {
             if (!forceIndex) {
-                final ListBoxItemWidget currentItemIndex = itemContainer.getCurrentItemIndex();
-                if (currentItemIndex == null || !visibleItems.contains(currentItemIndex.item)) {
+                // the rows show visible items only: the index row, when it is shown, holds one
+                if (itemContainer.getCurrentItemIndex() == null) {
                     initIndex();
                     if (index < visibleItems.size()) itemContainer.showIndex(index);
                 }
@@ -705,7 +750,7 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         itemContainer.showIndex(index);
         itemContainer.scrollToTop();
 
-        if (filterWidget != null) filterWidget.focus();
+        if (filterWidget != null && configuration.isAutoFocusSearchEnabled()) filterWidget.focus();
         if (clearMultiButton != null) clearMultiButton.setEnabled(!getSelectedItems().isEmpty());
         addUpDownKeyHandler();
     }
@@ -827,11 +872,9 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
                 if (configuration.isGroupEnabled()) {
                     for (final ListBoxItem<D> item : items) {
                         if (ListBoxItemType.ITEM.equals(item.getType()) && filterPredicate.test(item, filter)) {
-                            if (configuration.isGroupEnabled()) {
-                                final GroupListBoxItem<D> groupItem = groupItems.get(item.getGroupName());
-                                if (!this.visibleItems.contains(groupItem)) {
-                                    this.visibleItems.add(groupItem);
-                                }
+                            final GroupListBoxItem<D> groupItem = groupItems.get(item.getGroupName());
+                            if (!this.visibleItems.contains(groupItem)) {
+                                this.visibleItems.add(groupItem);
                             }
                             this.visibleItems.add(item);
                         }
@@ -878,6 +921,59 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         this.groupItems.put(groupItem.getGroupName(), groupItem);
     }
 
+    /**
+     * Selects the items matching the current filter, or every item when no filter is typed. The other selected items are kept.
+     */
+    protected void selectAllFiltered() {
+        setFilteredSelected(true);
+    }
+
+    /**
+     * Unselects the items matching the current filter, or every item when no filter is typed. The other selected items are kept.
+     */
+    protected void unselectAllFiltered() {
+        setFilteredSelected(false);
+    }
+
+    private void setFilteredSelected(final boolean selected) {
+        final List<ListBoxItem<D>> filteredItems = getFilteredItems();
+        if (dataProvider != null) {
+            if (selected) {
+                for (final ListBoxItem<D> item : filteredItems) {
+                    if (!selectedDataItems.contains(item)) selectedDataItems.add(item);
+                }
+            } else {
+                selectedDataItems.removeAll(filteredItems);
+            }
+        }
+        filteredItems.forEach(item -> item.setSelected(selected));
+
+        final Collection<ListBoxItem<D>> selectedItems = getSelectedItems();
+        setClearTitleButtonVisible(!selectedItems.isEmpty());
+        if (clearMultiButton != null) clearMultiButton.setEnabled(!selectedItems.isEmpty());
+        updateTitle(selectedItems);
+        refreshKeepingScroll();
+        onValueChange();
+    }
+
+    /**
+     * Redraws the items like {@link #refresh()} does, but leaves the scroll position and the keyboard index where they are.
+     */
+    private void refreshKeepingScroll() {
+        if (itemContainer != null && isOpen()) itemContainer.refreshWithoutScrollCorrection();
+    }
+
+    private List<ListBoxItem<D>> getFilteredItems() {
+        final String filter = getFilter();
+        if (dataProvider != null) {
+            final int size = dataProvider.getFullDataSize(filter);
+            return size > 0 ? dataProvider.getData(0, size, filter) : List.of();
+        }
+        final String lowerCaseFilter = filter != null ? filter.toLowerCase() : "";
+        return items.stream().filter(item -> item.enabled && (lowerCaseFilter.isEmpty() || filterPredicate.test(item, lowerCaseFilter)))
+            .collect(Collectors.toList());
+    }
+
     private void clearSelection() {
         if (dataProvider != null) this.selectedDataItems.clear();
         this.items.forEach(i -> i.setSelected(false));
@@ -904,13 +1000,10 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
 
     private void setSelectedItem(final ListBoxItem<D> selectedItem) {
         clearSelection();
-        final ListBoxItem<D> item = this.items.stream().filter(selectedItem::equals).findFirst().orElse(null);
-        if (item != null) {
-            item.setSelected(true);
-            setClearTitleButtonVisible(true);
-        } else {
-            setClearTitleButtonVisible(false);
-        }
+        // selectedItem is one of the items: the first equal one is found
+        final ListBoxItem<D> item = this.items.stream().filter(selectedItem::equals).findFirst().orElseThrow();
+        item.setSelected(true);
+        setClearTitleButtonVisible(true);
         updateTitle(List.of(selectedItem));
         updateVisibleItems();
     }
@@ -943,7 +1036,7 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
             case TRUE:
                 close();
                 break;
-            case FALSE:
+            default: // FALSE
                 if (!configuration.isMultiSelectionEnabled()) refresh();
                 break;
         }
@@ -971,11 +1064,8 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
             if (isIndexable(index)) {
                 return;
             }
-            if (itemContainer.getFullSize() > 0) {
-                updateWithNextIndex();
-            } else {
-                return;
-            }
+            if (itemContainer.getFullSize() > 0) updateWithNextIndex();
+            return;
         } else if (index >= itemContainer.getFullSize()) {
             index = itemContainer.getFullSize() - 1;
             updateWithNextIndex();
@@ -1178,6 +1268,7 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
 
         public ListBoxItemWidget() {
             panel = Element.newPFlowPanel();
+            panel.setAttribute("role", "option");
             if (configuration.isMultiSelectionEnabled()) {
                 checkBox = Element.newPCheckBox();
                 checkBox.setTabindex(TabindexMode.FOCUSABLE);
@@ -1205,7 +1296,10 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
         }
 
         void select() {
-            if (checkBox != null) checkBox.setValue(!checkBox.getValue());
+            if (checkBox != null) {
+                checkBox.setValue(!checkBox.getValue());
+                panel.setAttribute("aria-selected", String.valueOf(checkBox.getValue())); // the row is not drawn again
+            }
             if (configuration.isEventOnlyEnabled()) {
                 onValueChange(List.of(item));
             } else {
@@ -1232,15 +1326,21 @@ public class ListBox<D> extends DropDownContainer<Collection<ListBoxItem<D>>, Li
                 else checkBox.setValue(item.isSelected());
                 if (item.equals(lastSelectedItem)) panel.addStyleName(STYLE_LISTBOX_ITEM_LAST_SELECTED);
                 else panel.removeStyleName(STYLE_LISTBOX_ITEM_LAST_SELECTED);
+                panel.setAttribute("aria-selected", String.valueOf(checkBox.getValue()));
             } else {
                 boolean selected;
                 if (dataProvider != null) selected = selectedDataItems.contains(item);
                 else selected = item.isSelected();
                 if (selected) panel.addStyleName(STYLE_LISTBOX_ITEM_SELECTED);
                 else panel.removeStyleName(STYLE_LISTBOX_ITEM_SELECTED);
-                if (ListBoxItemType.GROUP.equals(item.getType())) panel.addStyleName(STYLE_LISTBOX_ITEM_GROUP);
+                panel.setAttribute("aria-selected", String.valueOf(selected));
+                final boolean group = ListBoxItemType.GROUP.equals(item.getType());
+                if (group) panel.addStyleName(STYLE_LISTBOX_ITEM_GROUP);
                 else panel.removeStyleName(STYLE_LISTBOX_ITEM_GROUP);
+                panel.setAttribute("role", group ? "presentation" : "option"); // a group's title is no choice
             }
+            if (item.isEnabled()) panel.removeAttribute("aria-disabled");
+            else panel.setAttribute("aria-disabled", "true");
             itemRenderer.setItem(item);
         }
     }

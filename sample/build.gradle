@@ -1,76 +1,248 @@
-ext {
-    java2htmlVersion = '5.0'
-    commonsBeanutilsVersion = '1.11.0'
-    commonsIoVersion = '2.6'
-    commonsFileuploadVersion = '1.3.3'
-    gwtVersion = '2.8.2'
-    jettyVersion = '9.4.14.v20181114'
-    springVersion = '5.1.3.RELEASE'
-    javaxServletVersion = '4.0.1'
-    slf4jVersion = '1.8.0-alpha2'
-    log4jVersion = '2.10.0'
-    jsonVersion = '1.1.6'
+import com.github.gradle.node.npm.task.NpmTask
+
+buildscript {
+    // The node plugin's Jackson (2.14.2, 14 Dependabot alerts), raised for the build only, as in ponysdk/build.gradle
+    dependencies {
+        classpath(platform(libs.jackson.buildscript.bom))
+    }
+}
+
+plugins {
+    alias(libs.plugins.node.gradle)
 }
 
 dependencies {
+    testImplementation libs.junit.jupiter
+    testImplementation libs.mockito.core // PSuite's UIContext, which WaFieldsTest swaps the writer of
+    testRuntimeOnly libs.junit.platform.launcher
+    testRuntimeOnly libs.parsson // jakarta.json 2.x impl (was javax-era glassfish 1.1.6)
+
     implementation(
             project(path: ':ponysdk', configuration: 'default'),
-            'org.springframework:spring-context:' + springVersion,
-            'jakarta.json:jakarta.json-api:' + jsonVersion,
-            'javax.servlet:javax.servlet-api:' + javaxServletVersion,
-            'org.slf4j:slf4j-api:' + slf4jVersion,
-            'de.java2html:java2html:' + java2htmlVersion,
-            'org.eclipse.jetty.websocket:websocket-client:' + jettyVersion,
-            'commons-beanutils:commons-beanutils:' + commonsBeanutilsVersion,
-            'commons-io:commons-io:' + commonsIoVersion,
-            'commons-fileupload:commons-fileupload:' + commonsFileuploadVersion,
-            'com.google.code.gson:gson:2.8.8'
+            libs.jakarta.json.api,
+            libs.jakarta.servlet.api,
+            libs.jakarta.validation.api, // the constraints of the Forms page's order
+            libs.slf4j.api,
+            libs.jetty.websocket.jetty.client,
+            libs.commons.io,
+            libs.commons.fileupload2.jakarta.servlet6
     )
+
+    // Spring kept for the runFlexLayoutDemo task (FlexLayout E2E suite) — uses ponysdk-spring module
+    implementation project(path: ':ponysdk-spring', configuration: 'default')
 
     runtimeOnly(
-            'com.google.gwt:gwt-codeserver:' + gwtVersion,
-            'de.java2html:java2html:' + java2htmlVersion,
-            'org.springframework:spring-aop:' + springVersion,
-            'org.springframework:spring-expression:' + springVersion,
-            'org.slf4j:jcl-over-slf4j:' + slf4jVersion,
-            'org.slf4j:log4j-over-slf4j:' + slf4jVersion,
-            'org.slf4j:jul-to-slf4j:' + slf4jVersion,
-            'org.apache.logging.log4j:log4j-api:' + log4jVersion,
-            'org.apache.logging.log4j:log4j-core:' + log4jVersion,
-            'org.apache.logging.log4j:log4j-slf4j-impl:' + log4jVersion,
+            libs.hibernate.validator, // Bean Validation for the Forms page, with its message interpolation
+            libs.expressly,
+            libs.parsson,
+            libs.spring.context,
+            libs.slf4j.jcl.over.slf4j,
+            libs.slf4j.jul.to.slf4j,
+            libs.log4j.api,
+            libs.log4j.core,
+            libs.log4j.slf4j2.impl
     )
 }
 
-task runCodeServer(type: JavaExec) {
-    classpath = project(':ponysdk').configurations.gwtdev
-    classpath += sourceSets.main.runtimeClasspath
-    main = 'com.google.gwt.dev.codeserver.CodeServer'
-    args = [
-            '-src', '../ponysdk/src/main/java',
-            '-generateJsInteropExports', '-noincremental',
-            '-style', 'DETAILED',
-            'com.ponysdk.core.PonyTerminal'
+// The classes of the sample's custom elements (script/webcomponents.js), from their manifest (ADR-0010)
+def webComponents = tasks.register('webComponents', JavaExec) {
+    description = 'Generates the Java classes of script/webcomponents.js from its Custom Elements Manifest'
+    classpath = configurations.runtimeClasspath
+    mainClass = 'com.ponysdk.core.tools.WebComponentGenerator'
+    def manifest = file('src/main/resources/script/custom-elements.json')
+    def output = layout.buildDirectory.dir('generated/sources/webcomponents')
+    inputs.file(manifest).withPropertyName('manifest')
+    outputs.dir(output)
+    doFirst { output.get().asFile.deleteDir() } // an element removed from the manifest leaves no class behind
+    argumentProviders.add({ [manifest.path, 'com.ponysdk.sample.client.wc', output.get().asFile.path] } as CommandLineArgumentProvider)
+}
+sourceSets.main.java.srcDir(webComponents)
+
+// Web Awesome (docs/decisions/0028-web-awesome.md): a pinned npm dependency (package.json), installed by the build
+// (Node comes from Gradle, as for the terminal; no network once npm's cache holds the package), copied to the served
+// resources, and its Custom Elements Manifest turned into Java classes. No CDN at run time.
+node {
+    version = '24.22.1'
+    download = true
+    nodeProjectDir = projectDir
+    npmInstallCommand = 'ci'
+}
+tasks.named('npmInstall') {
+    args = ['--ignore-scripts', '--prefer-offline'] // a dependency's install script has no business in the build
+}
+
+def webAwesome = layout.projectDirectory.dir('node_modules/@awesome.me/webawesome')
+
+// The bundled build (dist-cdn): every component a module of its own over shared chunks, served by the application's
+// own origin as script/webawesome/**, loaded by script/webawesome-loader.js when a page that uses it is built
+def webAwesomeFiles = tasks.register('webAwesomeFiles', Sync) {
+    description = 'Copies the scripts and style sheets of Web Awesome to the served resources'
+    dependsOn 'npmInstall'
+    from(webAwesome.dir('dist-cdn')) {
+        include '**/*.js', 'styles/**/*.css'
+        exclude 'react/**', 'ssr/**', 'webawesome.ssr-loader.js'
+        into 'script/webawesome'
+    }
+    from(webAwesome.file('LICENSE.md')) { into 'script/webawesome' }
+    includeEmptyDirs = false
+    into layout.buildDirectory.dir('generated/resources/webawesome')
+}
+sourceSets.main.resources.srcDir(webAwesomeFiles)
+
+// The classes of its elements, from the library's own manifest (package.json: "customElements")
+def webAwesomeClasses = tasks.register('webAwesomeClasses', JavaExec) {
+    description = 'Generates the Java classes of Web Awesome from its Custom Elements Manifest'
+    classpath = configurations.runtimeClasspath
+    mainClass = 'com.ponysdk.core.tools.WebComponentGenerator'
+    dependsOn 'npmInstall'
+    def manifest = webAwesome.file('dist/custom-elements.json')
+    def output = layout.buildDirectory.dir('generated/sources/webawesome')
+    inputs.file(manifest).withPropertyName('manifest')
+    outputs.dir(output)
+    doFirst { output.get().asFile.deleteDir() }
+    argumentProviders.add({ [manifest.asFile.path, 'com.ponysdk.sample.client.wa', output.get().asFile.path] } as CommandLineArgumentProvider)
+}
+sourceSets.main.java.srcDir(webAwesomeClasses)
+
+// FINOS Perspective (ADR-0029), served by the showcase itself, never from a CDN: pinned in perspective/package.json,
+// installed by npm, and the files the browser loads copied into the served resources (script/perspective/<package>/dist/...,
+// the layout of the packages, which their modules resolve each other by). Only the Perspective page loads them.
+// its own package.json and lock (sample/perspective), installed with the Node of the block below
+def perspectiveInstall = tasks.register('perspectiveInstall', NpmTask) {
+    description = 'Installs the pinned Perspective packages (sample/perspective/package-lock.json)'
+    dependsOn tasks.named('npmSetup')
+    workingDir = file('perspective')
+    args = ['ci', '--ignore-scripts', '--prefer-offline']
+    inputs.files('perspective/package.json', 'perspective/package-lock.json')
+    outputs.dir('perspective/node_modules')
+}
+def perspectiveFiles = [
+    'client'          : ['dist/esm/perspective.js', 'dist/esm/wasm/registry.js', 'dist/cdn/perspective-server.worker.js'],
+    'server'          : ['dist/wasm/perspective-server.wasm'],
+    'viewer'          : ['dist/esm/perspective-viewer.js', 'dist/wasm/perspective-viewer.js', 'dist/wasm/perspective-viewer.wasm',
+                         'dist/wasm/snippets/**/*.js', 'dist/css/pro.css', 'dist/css/pro-dark.css'],
+    'viewer-datagrid' : ['dist/cdn/perspective-viewer-datagrid.js'],
+    'viewer-charts'   : ['dist/cdn/perspective-viewer-charts.js'],
+]
+def perspectiveOutput = layout.buildDirectory.dir('generated/perspective')
+def copyPerspective = tasks.register('copyPerspective', Sync) {
+    description = 'Copies the Perspective files the browser loads, and their licences, into script/perspective'
+    dependsOn perspectiveInstall
+    into perspectiveOutput
+    perspectiveFiles.each { name, files ->
+        from(file("perspective/node_modules/@perspective-dev/${name}")) {
+            include files
+            include 'LICENSE*'
+            into name
+        }
+    }
+    // The viewer imports the client's registry by its package name, which a browser resolves only through an import
+    // map: it imports the client's own file instead, the module the client imports, so they share one registry
+    filteringCharset = 'UTF-8'
+    filesMatching('**/esm/perspective-viewer.js') {
+        filter { it.replace('"@perspective-dev/client/registry"', '"../../../client/dist/esm/wasm/registry.js"') }
+    }
+    includeEmptyDirs = false
+}
+
+// The code the showcase and the portal show is the code that runs: the sources themselves, on the classpath
+processResources {
+    from(copyPerspective) { into 'script/perspective' }
+    from('src/main/java/com/ponysdk/sample/client') {
+        include '*.java'
+        into 'source' // the showcase's Code panels (Source.java)
+    }
+    from('src/main/java/com/ponysdk/sample/perspective') {
+        include '*.java'
+        into 'source'
+    }
+    from('src/main/java/com/ponysdk/sample/quickstart') {
+        include '*.java'
+        into 'source'
+    }
+    from('src/main/java/com/ponysdk/sample/client/wa') {
+        include '*.java' // the adapters of Web Awesome's form controls (the generated classes are not sources of the repository)
+        into 'source'
+    }
+    from('src/main/java/com/ponysdk/impl/java') {
+        include 'ShowcaseMain.java' // its drain, shown by the Reconnection page
+        into 'source'
+    }
+    from('src/main/java/com/ponysdk/sample/client') {
+        include 'EmbeddedTicket.java', 'UISampleEntryPoint.java'
+        into 'portal/source' // served by the portal
+    }
+}
+
+def buildDirPath = layout.buildDirectory.get().asFile.absolutePath
+
+def showcaseClasspath = sourceSets.main.runtimeClasspath + files(buildDirPath + '/resources/main')
+def showcaseJvmArgs = ['-Xmx1g', '-XX:+UseZGC', '-Dlog4j.configurationFile=etc/log4j2.xml']
+
+task runShowcase(type: JavaExec) {
+    classpath = showcaseClasspath
+    mainClass = 'com.ponysdk.impl.java.ShowcaseMain'
+    jvmArgs = showcaseJvmArgs
+    // ./gradlew :sample:runShowcase -Pdebug: the debug mode, its inspector on every page (Alt+Shift+I)
+    if (project.hasProperty('debug')) systemProperty 'ponysdk.debug', 'true'
+    // ./gradlew :sample:runShowcase -PhotReload: a page recompiled (the IDE, or compileJava) reloads in the browser
+    if (project.hasProperty('hotReload')) systemProperty 'ponysdk.hotReload', 'true'
+    // ./gradlew :sample:runShowcase -Pport=8091: another port, its portal on the next one
+    if (project.hasProperty('port')) systemProperty 'ponysdk.port', project.property('port')
+}
+
+// Two showcase servers, on 8091 and 8093, behind a load balancer on http://localhost:8090/sample/ (scripts/two-servers.mjs).
+// curl -X POST localhost:8090/lb/stop/a takes server a out of the balancer and sends it SIGTERM: its pages move to b.
+def showcaseJava = javaToolchains.launcherFor(java.toolchain).map { it.executablePath.asFile.absolutePath }
+tasks.register('runTwoServers', Exec) {
+    dependsOn 'classes'
+    workingDir = projectDir
+    executable = 'node'
+    args 'scripts/two-servers.mjs'
+    argumentProviders.add({ [showcaseJava.get(), showcaseClasspath.asPath] + showcaseJvmArgs } as CommandLineArgumentProvider)
+}
+
+// The quick start of README.md and ARCHITECTURE.md: http://localhost:8080/hello/
+task runQuickStart(type: JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.ponysdk.sample.quickstart.HelloWorldMain'
+    jvmArgs = ['-Dlog4j.configurationFile=etc/log4j2.xml']
+}
+
+// The Spring Boot example (docs/guide/spring-boot.md): a source set and a classpath of its own, so that Boot's logging and
+// its Jetty stay out of the showcase's. http://localhost:8185/hello/, or -Pport=<port>
+sourceSets {
+    springBoot
+}
+dependencies {
+    springBootImplementation project(':ponysdk-spring-boot-starter')
+    // The actuator over HTTP needs Spring MVC; PonySDK needs Jetty, so MVC comes without its Tomcat
+    springBootImplementation libs.spring.boot.starter.actuator
+    springBootImplementation(libs.spring.boot.starter.webmvc) {
+        exclude group: 'org.springframework.boot', module: 'spring-boot-starter-tomcat'
+    }
+}
+tasks.register('runSpringBoot', JavaExec) {
+    classpath = sourceSets.springBoot.runtimeClasspath
+    mainClass = 'com.ponysdk.sample.springboot.SpringBootSample'
+    args "--server.port=${project.findProperty('port') ?: 8185}"
+}
+tasks.named('check') { dependsOn 'springBootClasses' } // the example compiles with the rest
+
+// FlexLayout demo — activates the 'flexlayout' Spring profile (see etc/server_application.xml).
+// Used by the Playwright E2E suite (sample/tests/flexlayout.spec.js) on http://localhost:8081/sample/.
+task runFlexLayoutDemo(type: JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    classpath += files(buildDirPath + '/resources')
+    classpath += files(buildDirPath + '/resources/main')
+    mainClass = 'com.ponysdk.impl.spring.MainSpring'
+    jvmArgs = [
+        '-Xmx2g',
+        '-Dlog4j.configurationFile=etc/log4j2.xml',
+        '-Dspring.profiles.active=flexlayout'
     ]
-    jvmArgs = ['-server', '-Xmx1024m']
 }
 
-task runSampleSpring(type: JavaExec) {
-    classpath = sourceSets.main.runtimeClasspath
-    classpath += files(buildDir.getAbsolutePath() + '/gwt/gwt')
-    classpath += files(buildDir.getAbsolutePath() + '/resources')
-    classpath += files(buildDir.getAbsolutePath() + '/resources/main')
-    main = 'com.ponysdk.impl.spring.MainSpring'
-    //jvmArgs = ['-server', '-Xmx512m', '-Dlog4j.configurationFile=etc/log4j2.xml', '-agentlib:jdwp=transport=dt_socket,server=y,address=8888,suspend=n']
-    jvmArgs = ['-Xmx8g', '-Xms8g', '-XX:-DisableExplicitGC', '-Xlog:safepoint=info,gc*=info,gc+age=trace:file=run_sample_spring_gc.log:time,uptime,level,tags:filesize=10M,filecount=100', '-Dlog4j.configurationFile=etc/log4j2.xml', '-agentlib:jdwp=transport=dt_socket,server=y,address=8888,suspend=n', '-XX:+UseConcMarkSweepGC', '-Xmn7500M', '-XX:+UseCMSInitiatingOccupancyOnly', '-XX:CMSInitiatingOccupancyFraction=80']
-}
-
-task runSampleTrading(type: JavaExec) {
-    classpath = sourceSets.main.runtimeClasspath
-    classpath += files(buildDir.getAbsolutePath() + '/gwt/debug/gwt')
-    classpath += files(buildDir.getAbsolutePath() + '/gwt/prod/gwt')
-    classpath += files(buildDir.getAbsolutePath() + '/resources/etc')
-    main = 'com.ponysdk.impl.java.Main'
-    jvmArgs = ['-server', '-Xmx512m', '-Dponysdk.application.id=trading', '-Dponysdk.application.name="Trading sample"', '-Dponysdk.application.description="Trading Sample"',
-               '-Dponysdk.application.context.name=trading', '-Dponysdk.entry.point.class=com.ponysdk.sample.client.TradingSampleEntryPoint',
-               '-Dponysdk.application.javascripts=script/ponysdk.js;script/widget.js;script/sample.js;script/less.js', '-Dponysdk.application.stylesheets=css/sample.less;css/ponysdk.less']
+test {
+    useJUnitPlatform()
 }

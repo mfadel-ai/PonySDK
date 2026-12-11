@@ -38,8 +38,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
-import javax.json.JsonArray;
-import javax.json.JsonObject;
+import jakarta.json.JsonArray;
+import jakarta.json.JsonObject;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -99,6 +99,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     private static final String ADDON_COLUMN_WIDTH = "cw";
     private static final String ADDON_COLUMN_VISIBILITY = "cv";
     private static final String ADDON_COLUMN_TO = "to";
+    private static final String ADDON_COLUMN_SORT = "sort";
 
     // HTML Attributes
     /**
@@ -119,6 +120,9 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     public static final String EXTENDED_ATTRIBUTE = "pony-extended";
 
     private static final Logger log = LoggerFactory.getLogger(DefaultDataGridView.class);
+    private static final String ARIA_ROLE = "role";
+    private static final String ARIA_PRESENTATION = "presentation";
+    private static final String ARIA_ROWINDEX = "aria-rowindex";
     // State
     private static final int MIN_RELATIVE_ROW_COUNT = 30;
     private int columnViewSequence = 0;
@@ -146,8 +150,11 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
     private boolean shouldDraw = true;
     private boolean refreshOnColumnVisibilityChanged = true;
+    private Row lastClickedRow;
     private boolean drawOnResume;
     private boolean forceExtended;
+    /** The data rows last announced as aria-rowcount, -1 before the first. */
+    private int ariaDataRows = -1;
 
     public DefaultDataGridView() {
         this(new DefaultCacheDataSource<>());
@@ -164,6 +171,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             this::onDataRemoved);
 
         root.addStyleName("pony-grid");
+        root.setAttribute(ARIA_ROLE, "grid");
         root.setStyleProperty("display", "flex");
         root.setStyleProperty("flex-direction", "column");
         root.setStyleProperty("position", "relative");
@@ -212,6 +220,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         bodyDiv.setStyleProperty("flex", "auto");
         bodyDiv.setStyleProperty("overflow-x", "hidden");
         bodyDiv.addStyleName("pony-grid-body");
+        bodyDiv.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
         bodyDiv.add(subBodyDiv);
         bodyDiv.add(loadingDataDiv);
         bodyDiv.add(errorMsgDiv);
@@ -222,6 +231,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         final PComplexPanel subBodyDiv = Element.newDiv();
         subBodyDiv.setStyleProperty("display", "flex");
         subBodyDiv.addStyleName("pony-grid-sub-body");
+        subBodyDiv.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
         subBodyDiv.add(bodyPinnedDiv);
         subBodyDiv.add(bodyUnpinnedDiv);
         return subBodyDiv;
@@ -230,6 +240,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     private static PComplexPanel prepareFooterDiv(final PComplexPanel footerPinnedDiv, final PComplexPanel footerUnpinnedDiv) {
         final PComplexPanel footerDiv = Element.newDiv();
         footerDiv.addStyleName("pony-grid-footer");
+        footerDiv.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
         footerDiv.setStyleProperty("flex", "initial");
         footerDiv.setStyleProperty("display", "flex");
         footerDiv.add(footerPinnedDiv);
@@ -242,6 +253,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         headerDiv.setStyleProperty("flex", "initial");
         headerDiv.setStyleProperty("display", "flex");
         headerDiv.addStyleName("pony-grid-header");
+        headerDiv.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
         headerDiv.add(headerPinnedDiv);
         headerDiv.add(headerUnpinnedDiv);
         return headerDiv;
@@ -301,11 +313,15 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             for (int i = this.rows.size(); i < relRowCount; i++) {
                 rows.add(new Row(i));
             }
-        } else do {
-            rows.get(rows.size() - 1).destroy();
-        } while (rows.size() > relRowCount);
+        } else {
+            lastClickedRow = null;
+            do {
+                rows.get(rows.size() - 1).destroy();
+            } while (rows.size() > relRowCount);
+        }
         refresh();
         addon.checkPosition();
+        addon.updateAria();
     }
 
     private void onColumnVisibilityChanged(final JsonArray columns, final JsonArray visiblity) {
@@ -358,6 +374,13 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         columnView.notifyResizedListeners();
     }
 
+    /** The Enter or Space key on the header of a column: the next sort of the column, as a click on its name does. */
+    private void onColumnSort(final int column) {
+        final ColumnDefinition<V> c = adapter.getColumnDefinitions().get(column);
+        final ColumnView columnView = getColumnView(c);
+        c.getController().sort(columnView.sortedAsc == null || !columnView.sortedAsc);
+    }
+
     private void onColumnMoved(final int from, final int to) {
         if (from == to) return;
         final ColumnDefinition<V> fromCol = adapter.getColumnDefinitions().get(from);
@@ -384,6 +407,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.unpinnedRow.remove(fromIndex);
             row.unpinnedRow.insert(widget, toIndex);
         }
+        addon.updateAria();
         fromColumnView.notifyMovedListeners();
     }
 
@@ -450,10 +474,11 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
                 for (int i = result.getFirst().start; i < rows.size(); i++) {
                     updateRow(rows.get(i), resultLiveData);
                 }
+                updateAriaRowCount(resultLiveData.getAbsoluteRowCount());
                 addon.onDataUpdated(resultLiveData.getAbsoluteRowCount(), rows.size(), result.getFirst().firstRowIndex);
             } catch (final Exception e) {
                 log.error("Problem occured while updating the view for result {}, row nb {}", result.getFirst(), rows.size(), e);
-                showErrorMessage(exceptionHandler == null ? "" : exceptionHandler.apply(result.getSecond()));
+                showErrorMessage(exceptionHandler == null ? "" : exceptionHandler.apply(e));
             } finally {
                 from = Integer.MAX_VALUE;
                 to = 0;
@@ -506,8 +531,37 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             adapter.onUnselectRow(row.pinnedRow);
             row.pinnedRow.removeAttribute(SELECTED_ATTRIBUTE);
         }
+        updateRowAria(row, selected);
 
         applyRowActions(row, rowData);
+    }
+
+    /**
+     * What a screen reader hears of a row, on its pinned half: its place, which moves with the scrolling only (the
+     * index is sent again when the first row of the window changed), and whether it is selected, sent when it changes.
+     */
+    private void updateRowAria(final Row row, final boolean selected) {
+        if (row.ariaIndexedAt != firstRowIndex) {
+            row.ariaIndexedAt = firstRowIndex;
+            row.pinnedRow.setAttribute(ARIA_ROWINDEX, Integer.toString(row.getAbsoluteIndex() + (adapter.hasHeader() ? 2 : 1)));
+        }
+        if (controller.isSelectable(row.key)) row.pinnedRow.setAttribute("aria-selected", selected ? "true" : "false");
+        else row.pinnedRow.removeAttribute("aria-selected");
+    }
+
+    /** The rows of the grid: the live data, with its header and its footer when there are. */
+    private void updateAriaRowCount(final int dataRows) {
+        if (dataRows == ariaDataRows) return;
+        ariaDataRows = dataRows;
+        final int header = adapter.hasHeader() ? 1 : 0;
+        root.setAttribute("aria-rowcount", Integer.toString(dataRows + header + (adapter.hasFooter() ? 1 : 0)));
+        // the footer comes after the rows the grid holds, not after the ones it draws
+        if (adapter.hasFooter()) pinnedTable.footer.setAttribute(ARIA_ROWINDEX, Integer.toString(dataRows + header + 1));
+    }
+
+    /** The columns the grid holds, the hidden ones not counted: they are not in the page. */
+    private void updateAriaColCount() {
+        root.setAttribute("aria-colcount", Integer.toString(pinnedTable.columns.size() + unpinnedTable.columns.size()));
     }
 
     private void updateRow(final Row row, final LiveDataView<V> result) {
@@ -565,6 +619,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         if (adapter.hasHeader()) {
             adapter.onCreateHeaderRow(pinnedTable.header);
             adapter.onCreateHeaderRow(unpinnedTable.header);
+            pinnedTable.header.setAttribute(ARIA_ROLE, "row");
+            pinnedTable.header.setAttribute(ARIA_ROWINDEX, "1");
         } else {
             pinnedTable.header.setHeight("0px");
             unpinnedTable.header.setHeight("0px");
@@ -572,7 +628,9 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         if (adapter.hasFooter()) {
             adapter.onCreateFooterRow(pinnedTable.footer);
             adapter.onCreateFooterRow(unpinnedTable.footer);
+            pinnedTable.footer.setAttribute(ARIA_ROLE, "row");
         }
+        if (adapter.isSelectionEnabled()) root.setAttribute("aria-multiselectable", "true");
         loadingDataDiv.add(adapter.createLoadingDataWidget());
         for (final ColumnDefinition<V> column : adapter.getColumnDefinitions()) {
             final ColumnView columnView = columnViews.computeIfAbsent(column, ColumnView::new);
@@ -594,6 +652,9 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             addon.onColumnAdded(columnView.id, columnView.column.getMinWidth(), columnView.column.getMaxWidth(),
                 columnView.state.isPinned());
         }
+        updateAriaColCount();
+        updateAriaRowCount(0);
+        addon.updateAria();
     }
 
     private void pin(final ColumnView columnView) {
@@ -627,6 +688,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.unpinnedRow.setWidth(unpinnedRowWidth);
             widget.setAttribute(PINNED_ATTRIBUTE);
         }
+        addon.updateAria();
     }
 
     private void unpin(final ColumnView columnView) {
@@ -660,6 +722,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.unpinnedRow.setWidth(unpinnedRowWidth);
             widget.removeAttribute(PINNED_ATTRIBUTE);
         }
+        addon.updateAria();
     }
 
     private void show(final ColumnView columnView) {
@@ -670,6 +733,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.addCell(row.unpinnedRow, row.unpinnedCells, columnView);
             row.unpinnedRow.setWidth(unpinnedRowWidth);
         }
+        updateAriaColCount();
+        addon.updateAria();
         onUpdateRows(0, controller.getRowCount());
     }
 
@@ -683,6 +748,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.unpinnedRow.remove(index);
             row.unpinnedRow.setWidth(unpinnedRowWidth);
         }
+        updateAriaColCount();
+        addon.updateAria();
     }
 
     @Override
@@ -753,6 +820,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     public void clearSorts(final boolean notify) {
         hideErrorMessage();
         controller.clearSorts();
+        for (final ColumnView columnView : columnViews.values()) columnView.setAriaSort(null);
         if (notify) {
             for (final ColumnView columnView : columnViews.values()) {
                 for (final ColumnActionListener<V> listener : columnView.listeners) {
@@ -867,6 +935,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         for (int i = 0; i < relativeRowCount; i++) {
             rows.add(new Row(i));
         }
+        updateAriaColCount();
+        addon.updateAria();
         refresh();
         addon.scrollToTop();
 
@@ -893,6 +963,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     private void notifyListeners(final DataGridConfig<V> config, final Map<String, ColumnDefinition<V>> columnById) {
         for (final ColumnDefinition<V> column : adapter.getColumnDefinitions()) {
             final ColumnView columnView = getColumnView(column);
+            columnView.setAriaSort(null);
             for (final ColumnActionListener<V> listener : columnView.listeners) {
                 listener.onClearSort();
                 listener.onClearFilters();
@@ -905,6 +976,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             final ColumnDefinition<V> column = columnById.get(columnSort.getColumnId());
             if (column == null) continue;
             final ColumnView columnView = getColumnView(column);
+            columnView.setAriaSort(columnSort.isAsc());
             for (final ColumnActionListener<V> listener : columnView.listeners) {
                 listener.onSort(columnSort.isAsc());
             }
@@ -914,6 +986,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     private void setColumnConfig(final ColumnDefinition<V> column, State state, final int width) {
         if (state == null) state = column.getDefaultState();
         final ColumnView columnView = getColumnView(column);
+        final boolean resized = columnView.width != width;
         columnView.width = width;
         if (state.isShown()) {
             final Table table = state.isPinned() ? pinnedTable : unpinnedTable;
@@ -923,10 +996,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             columnView.state = state;
             columnView.notifyStateChangedListeners();
         }
-        if (columnView.width != width) {
-            columnView.width = width;
-            columnView.notifyResizedListeners();
-        }
+        if (resized) columnView.notifyResizedListeners();
 
     }
 
@@ -957,8 +1027,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             if (row.key == null) continue;
             final int absoluteIndex = row.getAbsoluteIndex();
             final int relativeIndex = row.getRelativeIndex();
-            final V data = rows.get(relativeIndex).getData();
-            if (data == null || !rowAction.testRow(data, absoluteIndex)) continue;
+            final V data = rows.get(relativeIndex).getData(); // a row with a key has its data
+            if (!rowAction.testRow(data, absoluteIndex)) continue;
             rowAction.apply(row.pinnedRow);
             rowAction.apply(row.unpinnedRow);
         }
@@ -975,8 +1045,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             if (row.key == null) continue;
             final int absoluteIndex = row.getAbsoluteIndex();
             final int relativeIndex = row.getRelativeIndex();
-            final V data = rows.get(relativeIndex).getData();
-            if (data == null || !old.testRow(data, absoluteIndex)) continue;
+            final V data = rows.get(relativeIndex).getData(); // a row with a key has its data
+            if (!old.testRow(data, absoluteIndex)) continue;
             old.cancel(row.pinnedRow);
             old.cancel(row.unpinnedRow);
         }
@@ -1051,6 +1121,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         private final List<CellManager<V>> unpinnedCells = new ArrayList<>(unpinnedTable.columns.size());
         private final List<CellManager<V>> pinnedCells = new ArrayList<>(pinnedTable.columns.size());
         private boolean extended = false;
+        /** The first row of the window when the row's aria-rowindex was sent, -1 before. */
+        private int ariaIndexedAt = -1;
 
         Row(final int index) {
             this.relativeIndex = index;
@@ -1073,6 +1145,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
         void init(final Table table, final PComplexPanel row, final List<CellManager<V>> cells, final boolean pinned) {
             row.addStyleName("pony-grid-row");
+            row.setAttribute(ARIA_ROLE, pinned ? "row" : ARIA_PRESENTATION);
             row.setStyleProperty("white-space", "nowrap");
             for (final ColumnView column : table.columns) {
                 final PComplexPanel div = addCell(row, cells, column);
@@ -1080,10 +1153,15 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             }
             row.addDomHandler((PClickHandler) event -> {
                 if (key == null || !controller.isSelectable(key)) return;
-                if (controller.isSelected(key)) {
-                    unselect();
+                if (event.isShiftKeyDown()) {
+                    selectRange();
                 } else {
-                    select();
+                    if (controller.isSelected(key)) {
+                        unselect();
+                    } else {
+                        select();
+                    }
+                    lastClickedRow = this;
                 }
             }, PClickEvent.TYPE);
             adapter.onCreateRow(row);
@@ -1091,8 +1169,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             row.setWidth(table.width + "px");
         }
 
+        /** Destroys the last row. */
         void destroy() {
-            if (relativeIndex != rows.size() - 1) return;
             rows.remove(relativeIndex);
             pinnedTable.body.remove(relativeIndex);
             unpinnedTable.body.remove(relativeIndex);
@@ -1139,16 +1217,30 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             unpinnedCells.forEach(CellManager::select);
         }
 
+        void selectRange() {
+            if (lastClickedRow == null || lastClickedRow.key == null) return;
+            final int from = Math.min(lastClickedRow.relativeIndex, relativeIndex);
+            final int to = Math.min(Math.max(lastClickedRow.relativeIndex, relativeIndex), rows.size() - 1);
+            final List<K> keys = new ArrayList<>();
+            for (int i = from; i <= to; i++) {
+                final Row r = rows.get(i);
+                if (r.key != null && controller.isSelectable(r.key)) {
+                    keys.add(r.key);
+                }
+            }
+            // keys holds at least this row's: both callers (the click handler, the cell controller) check it is selectable
+            if (controller.isSelected(key)) {
+                controller.unselectKeys(keys);
+            } else {
+                controller.selectKeys(keys);
+            }
+        }
+
         void unselect() {
             if (key == null || !controller.isSelectable(key)) return;
             controller.unselect(key);
             pinnedCells.forEach(CellManager::unselect);
             unpinnedCells.forEach(CellManager::unselect);
-        }
-
-        @Override
-        public String toString() {
-            return "Row [relativeIndex=" + relativeIndex + ", key=" + key + ", data=" + data + ", extended=" + extended + "]";
         }
 
     }
@@ -1157,6 +1249,9 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
         PinnedTable(final PComplexPanel header, final PComplexPanel body, final PComplexPanel footer) {
             super(header, body, footer);
+            // a row when the grid has a header or a footer: setAdapter says
+            header.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
+            footer.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
             header.setStyleProperty("flex", "initial");
             header.addStyleName("pony-grid-pinned-header");
             body.setStyleProperty("flex", "initial");
@@ -1186,6 +1281,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
         UnpinnedTable(final PComplexPanel header, final PComplexPanel body, final PComplexPanel footer) {
             super(header, body, footer);
+            header.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
+            footer.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
             header.setStyleProperty("flex", "auto");
             header.addStyleName("pony-grid-hidden-scrollbar");
             header.addStyleName("pony-grid-unpinned-header");
@@ -1223,6 +1320,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             this.header = header;
             this.body = body;
             this.footer = footer;
+            body.setAttribute(ARIA_ROLE, ARIA_PRESENTATION);
             header.setStyleProperty("display", "flex");
             footer.setStyleProperty("display", "flex");
             header.setStyleProperty("white-space", "nowrap");
@@ -1268,6 +1366,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             headerCell.setStyleProperty("width", columnView.getWidthAsString());
             headerCell.setStyleProperty("vertical-align", "top");
             headerCell.setAttribute("data-column-id", Integer.toString(columnView.id));
+            columnView.headerCell = headerCell;
             header.add(headerCell);
             if (adapter.hasHeader()) {
                 headerCell.add(columnView.column.getHeader());
@@ -1299,12 +1398,14 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
         void removeColumn(final int index) {
             final ColumnView columnView = columns.remove(index);
+            columnView.headerCell = null;
             width -= columnView.width;
             header.remove(index);
             footer.remove(index);
         }
 
         void clear() {
+            for (final ColumnView columnView : columns) columnView.headerCell = null;
             columns.clear();
             header.clear();
             footer.clear();
@@ -1328,25 +1429,44 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         @Override
         public void setExtendedMode() {
             if (row.key == null) return;
-            cell.extendedMode = true;
+            cell.setExtendedMode(true);
             updateRowCell(row, cell, column, getController().isSelected(row.key));
         }
 
         @Override
         public void setPrimaryMode() {
             if (row.key == null) return;
-            cell.extendedMode = false;
+            cell.setExtendedMode(false);
             updateRowCell(row, cell, column, getController().isSelected(row.key));
         }
 
         @Override
         public void selectRow() {
             row.select();
+            // Update the Quick Selection anchor so that a subsequent Shift+Click can compute the correct range
+            lastClickedRow = row;
         }
 
         @Override
         public void unselectRow() {
             row.unselect();
+            // Update the Quick Selection anchor so that a subsequent Shift+Click can compute the correct range
+            lastClickedRow = row;
+        }
+
+        @Override
+        public void selectRange() {
+            if (row.key == null || !controller.isSelectable(row.key)) return;
+            if (lastClickedRow != null && lastClickedRow.key != null) {
+                row.selectRange();
+            } else {
+                if (controller.isSelected(row.key)) {
+                    row.unselect();
+                } else {
+                    row.select();
+                }
+                lastClickedRow = row;
+            }
         }
 
         @Override
@@ -1378,6 +1498,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             controller.addSort(columnView.column, asc);
             addon.scrollToTop();
             controller.setBound(true);
+            columnView.setAriaSort(asc);
             for (final ColumnActionListener<V> listener : columnView.listeners) {
                 listener.onSort(asc);
             }
@@ -1389,6 +1510,7 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             hideErrorMessage();
             sorts.clear();
             controller.clearSort(columnView.column);
+            columnView.setAriaSort(null);
             for (final ColumnActionListener<V> listener : columnView.listeners) {
                 listener.onClearSort();
             }
@@ -1439,18 +1561,17 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         public void setState(final State state) {
             if (columnView.state == state) return;
 
+            // show and hide work on the unpinned table: unpin before hiding, pin after showing
+            if (!state.isPinned() && columnView.state.isPinned()) unpin(columnView);
+
             if (state.isShown() && !columnView.state.isShown()) {
                 show(columnView);
-            } else if (!state.isShown() && columnView.state.isShown()) {
+            } else if (!state.isShown()) { // one hidden state: the column was shown
                 hide(columnView);
                 clearSort();
             }
 
-            if (state.isPinned() && !columnView.state.isPinned()) {
-                pin(columnView);
-            } else if (!state.isPinned() && columnView.state.isPinned()) {
-                unpin(columnView);
-            }
+            if (state.isPinned()) pin(columnView); // one pinned state: the column was not
 
             columnView.state = state;
             columnView.notifyStateChangedListeners();
@@ -1466,6 +1587,10 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         private State state;
         private boolean visible = true;
         private final Set<ColumnActionListener<V>> listeners = new HashSet<>();
+        /** The header cell while the column is shown. */
+        private PComplexPanel headerCell;
+        /** The direction the column is sorted in, null when it is not. */
+        private Boolean sortedAsc;
 
         public ColumnView(final ColumnDefinition<V> column) {
             super();
@@ -1474,8 +1599,24 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             this.state = column.getDefaultState();
         }
 
+        /** Shared by the column's cells (each would otherwise keep its own copy of the same string). */
+        private String widthAsString;
+        private int widthOfString = -1;
+
         String getWidthAsString() {
-            return width + "px";
+            if (widthOfString != width) {
+                widthAsString = width + "px";
+                widthOfString = width;
+            }
+            return widthAsString;
+        }
+
+        /** The column's sort, for a screen reader: null when the column is not sorted. */
+        void setAriaSort(final Boolean asc) {
+            sortedAsc = asc;
+            if (headerCell == null || !adapter.hasHeader()) return;
+            if (asc == null) headerCell.removeAttribute("aria-sort");
+            else headerCell.setAttribute("aria-sort", asc ? "ascending" : "descending");
         }
 
         void notifyStateChangedListeners() {
@@ -1507,12 +1648,31 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
     private static class CellManager<V> {
 
         private final PrimaryCell<V> primary;
-        private final ExtendedCell<V> extended;
+        /**
+         * Generated when the cell enters the extended mode (e.g. its editor, then showing the current value) and
+         * dropped when it leaves it: most cells are never edited, and an editor per cell is a widget per cell.
+         */
+        private ExtendedCell<V> extended;
         private boolean extendedMode;
+        private ExtendedCellController<V> controller;
 
         public CellManager(final PrimaryCell<V> primary) {
             this.primary = primary;
-            this.extended = primary.genExtended().orElse(null);
+        }
+
+        void setExtendedMode(final boolean extendedMode) {
+            this.extendedMode = extendedMode;
+            if (extendedMode && extended == null) {
+                extended = primary.genExtended().orElse(null);
+                if (extended == null) return;
+                extended.setController(controller); // set at the cell's creation
+                getTableCell().add(extended);
+            } else if (!extendedMode && extended != null) {
+                final PWidget widget = extended.asWidget();
+                extended = null;
+                widget.removeFromParent();
+                widget.onDestroy();
+            }
         }
 
         public PComplexPanel getTableCell() {
@@ -1522,13 +1682,12 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
         public void setTableCell(final PComplexPanel td) {
             td.add(primary.asPendingWidget());
             td.add(primary);
-            if (extended != null) td.add(extended);
         }
 
         public void setVisibility(final boolean columnVisible) {
             primary.asPendingWidget().setVisible(!columnVisible);
             primary.asWidget().setVisible(columnVisible && !extendedMode);
-            if (extended != null) extended.asWidget().setVisible(columnVisible && extendedMode);
+            if (extended != null) extended.asWidget().setVisible(columnVisible); // only in the extended mode
 
             final PComplexPanel td = getTableCell();
             if (!columnVisible) {
@@ -1541,9 +1700,10 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             }
         }
 
+        /** Called once, at the cell's creation: before any extended cell. */
         public <T extends PrimaryCellController<V> & ExtendedCellController<V>> void setController(final T controller) {
+            this.controller = controller;
             primary.setController(controller);
-            if (extended != null) extended.setController(controller);
         }
 
         public void select() {
@@ -1578,6 +1738,8 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
                         json.getInt(ADDON_COLUMN_WIDTH));
                 } else if (json.containsKey(ADDON_COLUMN_TO)) {
                     onColumnMoved(json.getInt(ADDON_COLUMN_ID), json.getInt(ADDON_COLUMN_TO));
+                } else if (json.containsKey(ADDON_COLUMN_SORT)) {
+                    onColumnSort(json.getInt(ADDON_COLUMN_ID));
                 }
             });
         }
@@ -1602,6 +1764,11 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
             callTerminalMethod("onColumnAdded", id, colMinWidth, colMaxWidth, pinned);
         }
 
+        /** The columns or the rows changed: the terminal lays the roles and the links of the cells again. */
+        public void updateAria() {
+            callTerminalMethod("updateAria");
+        }
+
         public void scrollToTop() {
             callTerminalMethod("scrollToTop");
         }
@@ -1612,10 +1779,6 @@ public final class DefaultDataGridView<K, V> implements DataGridView<K, V>, Data
 
         public void checkPosition() {
             callTerminalMethod("checkPosition");
-        }
-
-        public void showLoadingPanel() {
-            callTerminalMethod("showLoading");
         }
 
         public void hideLoadingPanel() {

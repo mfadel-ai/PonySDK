@@ -29,9 +29,9 @@ import com.ponysdk.core.ui.eventbus.StreamHandler;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import javax.servlet.http.HttpServlet;
-import javax.servlet.http.HttpServletRequest;
-import javax.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.HttpServlet;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 
 public class StreamServiceServlet extends HttpServlet {
@@ -59,7 +59,14 @@ public class StreamServiceServlet extends HttpServlet {
     private static void process(final HttpServletRequest req, final HttpServletResponse resp) throws IOException {
         try {
             final int uiContextID = Integer.parseInt(req.getParameter(ClientToServerModel.UI_CONTEXT_ID.toStringValue()));
-            final UIContext uiContext = SessionManager.get().getUIContext(uiContextID);
+            // Resolve within the caller's HTTP session, or by its key — guard against cross-session access (IDOR).
+            // The stream key S, a URL's, fetches a pending stream only: a GET, not an upload
+            final UIContext uiContext = SessionManager.get().getUIContext(req, uiContextID, "GET".equals(req.getMethod()));
+            if (uiContext == null) {
+                log.warn("UI Context #{} not found for the calling session", uiContextID);
+                resp.sendError(HttpServletResponse.SC_NOT_FOUND, "UI Context #" + uiContextID + " not found");
+                return;
+            }
             final StreamHandler streamHandler = uiContext
                     .removeStreamListener(Integer.parseInt(req.getParameter(ClientToServerModel.STREAM_REQUEST_ID.toStringValue())));
             streamHandler.onStream(req, resp, uiContext);

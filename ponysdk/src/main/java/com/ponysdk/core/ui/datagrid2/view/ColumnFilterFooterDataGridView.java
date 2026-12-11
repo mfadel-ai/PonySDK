@@ -71,7 +71,7 @@ public class ColumnFilterFooterDataGridView<K, V> extends DecoratorDataGridView<
         disabledFooter.setEnabled(true);
         disabledFooter.focus();
         // must be sent immediately
-        Txn.get().flush(); // FIXME use Txn.get() ???
+        Txn.get().flush();
         disabledFooter = null;
     }
 
@@ -212,7 +212,7 @@ public class ColumnFilterFooterDataGridView<K, V> extends DecoratorDataGridView<
         private void onValueChange(final PValueChangeEvent<String> event) {
             footer.setEnabled(false);
             // must be sent immediately
-            Txn.get().flush(); // FIXME use Txn.get() ???
+            Txn.get().flush();
             disabledFooter = footer;
             filter(event.getData());
         }
@@ -221,8 +221,7 @@ public class ColumnFilterFooterDataGridView<K, V> extends DecoratorDataGridView<
             final String newFilter = f.trim();
             final boolean reinforcing = newFilter.contains(filter);
             filter = newFilter;
-            final ColumnController<V> grip = getController();
-            if (grip == null) return;
+            final ColumnController<V> grip = getController(); // set on every column by the grid's setAdapter
             if (filter.isEmpty()) grip.clearFilter(FilterFooterColumn.this);
             else grip.filter(FilterFooterColumn.this,
                     (data, helper) -> StringUtils.containsIgnoreCase(helper.get().toString(), newFilter), true, reinforcing);
@@ -247,7 +246,8 @@ public class ColumnFilterFooterDataGridView<K, V> extends DecoratorDataGridView<
         public void onStateChanged(final State state) {
             this.state = state;
             if (!state.isShown()) {
-                footer.setText(filter = "");
+                footer.setText("");
+                if (!filter.isEmpty()) filter("");
             }
             super.onStateChanged(state);
         }
